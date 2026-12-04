@@ -10,6 +10,7 @@ Final mask = convex hull of the DP contour. Evaluated on all 20 images; the sele
 weights come from each image's cross-validation fold, so the numbers stay honest.
 
 Usage: python experiments/refine_experiment.py <variant> <experiment-name>
+       (experiment-name: E0_score_only | E3_gicov | E4_region | E5_pictorial | E7_star)
 """
 from __future__ import annotations
 
@@ -87,9 +88,10 @@ def refine_one(args):
 
 
 def main(variant, exp):
-    summary = json.load(open(OUT / 'selection_experiments.json'))[f'{variant}/{exp}']
+    src = 'constellation_experiments.json' if exp.startswith('E7') else 'selection_experiments.json'
+    summary = json.load(open(OUT / src))[f'{variant}/{exp}']
     res = C.build_cache(variant)
-    mode = 'pictorial' if exp.startswith('E5') else 'independent'
+    mode = 'star' if exp.startswith('E7') else 'pictorial' if exp.startswith('E5') else 'independent'
     jobs = []
     for i in range(20):
         w = summary['fold_configs'][i % 4]          # the weights chosen without image i
@@ -111,6 +113,10 @@ def main(variant, exp):
 
 def pick(r, w, mode):
     """Re-run the selection with weights w and return {bone: (x, y, scale)}."""
+    if mode == 'star':
+        import constellation_experiment as E7
+        sel = E7.star_select(r, w)
+        return {b: tuple(float(v) for v in r[b]['cand'][sel[b]]) for b in C.BONES}
     if mode == 'independent':
         out = {}
         for b in C.BONES:
