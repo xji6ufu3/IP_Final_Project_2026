@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+Student_Output/
+Student_Output_*/
+Process_Steps/
