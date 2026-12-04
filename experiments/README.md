@@ -1,5 +1,7 @@
 # 不使用平均模板（template-free）的實驗紀錄
 
+> **第二輪實驗**（教科書方法逐章測試、單張／少樣本／多 atlas、GrabCut 組合）：見 [`PLAN_textbook_atlas.md`](PLAN_textbook_atlas.md) 與 [`RESULTS_textbook_atlas.md`](RESULTS_textbook_atlas.md)。
+
 本資料夾是**研究用程式碼**，不屬於作業繳交的 `run_task1.py` 流程。目標是回答：
 
 > 如果不使用由 GT 平均得到的 atlas 模板，只用影像處理方法，能不能比目前結果更好？
