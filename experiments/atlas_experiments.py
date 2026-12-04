@@ -67,10 +67,13 @@ def a0():
 
 
 def a1():
-    jobs = [(i, (k,), 'default', WIDE) for k in range(20) for i in range(20) if i != k]
-    R = pool_run(jobs)
-    CACHE.mkdir(exist_ok=True)
-    pickle.dump(R, open(CACHE / 'a1_single_atlas.pkl', 'wb'))
+    f = CACHE / 'a1_single_atlas.pkl'
+    if f.is_file():
+        R = pickle.load(open(f, 'rb'))
+    else:
+        R = pool_run([(i, (k,), 'default', WIDE) for k in range(20) for i in range(20) if i != k])
+        CACHE.mkdir(exist_ok=True)
+        pickle.dump(R, open(f, 'wb'))
     M = np.full((20, 20, 3), np.nan)            # M[k, i] = Dice of image i with atlas k
     S = np.full((20, 20), np.nan)
     for r in R:
@@ -101,7 +104,7 @@ def a1():
                                       worst=float(per_k.min()), worst_k=int(order[-1]), medoid_k=medoid,
                                       medoid=float(per_k[medoid]), cv_choice=float(cv.mean()),
                                       cv_choice_per_bone=cv.mean(0).round(4).tolist(),
-                                      matrix_mean=np.where(np.isnan(M), -1, M.mean(2)).round(4).tolist()))
+                                      matrix_mean=np.nan_to_num(M.mean(2), nan=-1).round(4).tolist()))
 
 
 def a2():
@@ -136,7 +139,7 @@ def a3():
             for b in BONES:
                 acc = np.zeros((650, 650), np.float32)
                 for r in rs:
-                    acc += fill_polygon(r['contours'][b], (650, 650))
+                    acc += fill_polygon(r['contours'][b].astype(np.int32), (650, 650))
                 row.append(dice_score(acc > len(rs) / 2, T.gt(b, i)))
             D.append(row)
         D = np.array(D)
@@ -147,5 +150,74 @@ def a3():
     save('A3_multi_atlas', out)
 
 
+# ---------------------------------------------------------------- A4: SIFT registration (Ch11)
+_SIFT = {}
+
+
+def _sift(i):
+    if i not in _SIFT:
+        import cv2
+        g = cv2.createCLAHE(2.0, (8, 8)).apply(get_xray(T.DATA / 'images' / f'{i}.png'))
+        _SIFT[i] = cv2.SIFT_create(nfeatures=4000).detectAndCompute(g, None)
+    return _SIFT[i]
+
+
+def run_sift(args):
+    """Register single reference case k to image i with SIFT + RANSAC (similarity), map the
+    reference shapes, then DP contour with the mapped shape as prior (same as the atlas path)."""
+    import cv2
+    from carpal_atlas import _dp_with_prior
+    from segmentation import Params as EdgeParams, PolarEdge, polygon, preprocess
+    i, k = args
+    kp1, d1 = _sift(k)
+    kp2, d2 = _sift(i)
+    m = cv2.BFMatcher(cv2.NORM_L2).knnMatch(d1, d2, k=2)
+    good = [a for a, b in m if a.distance < 0.8 * b.distance]
+    src = np.float32([kp1[a.queryIdx].pt for a in good])
+    dst = np.float32([kp2[a.trainIdx].pt for a in good])
+    M, inl = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=5.0, maxIters=5000)
+    ap = AtlasParams()
+    ep = EdgeParams()
+    pe = PolarEdge(preprocess(get_xray(T.DATA / 'images' / f'{i}.png'), ep)[1], ep)
+    d = []
+    for b in BONES:
+        g = T.gt(b, k).astype(np.uint8)
+        if M is None:
+            d.append(0.0); continue
+        w = cv2.warpAffine(g, M, (650, 650), flags=cv2.INTER_NEAREST)
+        if w.sum() < 50:
+            d.append(0.0); continue
+        ys, xs = np.nonzero(w)
+        c = np.array([xs.mean(), ys.mean()])
+        rp = T.radial_profile(w, c)
+        rad = _dp_with_prior(pe, c, rp, ap)
+        a = ap.alpha[b]
+        pts = polygon(c, pe.theta, a * rad + (1 - a) * rp)
+        d.append(dice_score(fill_polygon(pts, (650, 650)).astype(bool), T.gt(b, i)))
+    return k, i, d, int(inl.sum()) if inl is not None else 0
+
+
+def a4():
+    with Pool(4) as p:
+        R = p.map(run_sift, [(i, k) for k in range(20) for i in range(20) if i != k], chunksize=19)
+    M = np.full((20, 20, 3), np.nan)
+    NI = np.zeros((20, 20))
+    for k, i, d, n in R:
+        M[k, i] = d
+        NI[k, i] = n
+    per_k = np.nanmean(M.mean(2), 1)
+    print('A4 SIFT+RANSAC single-case registration, mean Dice on the other 19 per reference k:')
+    print('  ' + '  '.join(f'k{k}:{v:.3f}' for k, v in enumerate(per_k)))
+    print(f'  expected (random k): {per_k.mean():.4f}  best {per_k.max():.4f} (k={int(per_k.argmax())})  '
+          f'median {np.median(per_k):.4f}  worst {per_k.min():.4f}')
+    # multi-reference: per test image keep the reference with most RANSAC inliers (no GT needed)
+    sel = np.array([M[int(np.nanargmax(np.where(np.arange(20) == i, -1, NI[:, i]))), i] for i in range(20)])
+    print(f'  best-inlier reference per image: {sel.mean():.4f} {sel.mean(0).round(4)} min {sel.mean(1).min():.3f}')
+    save('A4_sift_registration', dict(per_reference=per_k.round(4).tolist(), expected=float(per_k.mean()),
+                                      best=float(per_k.max()), median=float(np.median(per_k)),
+                                      worst=float(per_k.min()), inlier_selection=float(sel.mean()),
+                                      inlier_selection_per_bone=sel.mean(0).round(4).tolist()))
+
+
 if __name__ == '__main__':
-    {'a0': a0, 'a1': a1, 'a2': a2, 'a3': a3}[sys.argv[1]]()
+    {'a0': a0, 'a1': a1, 'a2': a2, 'a3': a3, 'a4': a4}[sys.argv[1]]()
