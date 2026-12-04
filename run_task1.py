@@ -1,14 +1,14 @@
 """Run the Task 1 segmentation on every X-ray of a folder.
 
 Usage:
-    python run_task1.py                                   # Public_20/images -> Student_Output (method "model")
+    python run_task1.py                                   # Public_20/images -> Student_Output (method "atlas")
     python run_task1.py --method classic --out Student_Output_Classic
     python run_task1.py --images <Demo>/images --out Student_Output_Demo --steps Process_Steps_Demo
 
 Methods:
-    model   (default) statistical appearance/shape model + DP active contour  (shape_model.py)
-            needs models/task1_shape_model.npz, built once by train_model.py
-    classic purely image-driven: elliptical prior + DP active contour         (segmentation.py)
+    atlas   (default) NCC template matching + part vote + DP active contour with
+            reference shapes                                       (carpal_atlas.py)
+    classic elliptical shape prior + constellation search + DP contour (segmentation.py)
 
 Output layout (what main.py / core.py expect):
     <out>/Capitate/<id>.npy, Scaphoid/<id>.npy, Lunate/<id>.npy   (H, W) uint8, values 0/1
@@ -58,7 +58,7 @@ def save_steps(out_dir: Path, image_id: str, gray: np.ndarray, masks: dict, dbg:
         cv2.drawContours(overlay, cs, -1, COLORS[bone], 2, cv2.LINE_AA)
         c = dbg['centres'][bone]
         cv2.circle(overlay, (int(c[0]), int(c[1])), 4, COLORS[bone], -1)
-    if method == 'model':
+    if method == 'atlas':
         loc = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
         for bone in BONES:
             cv2.polylines(loc, [dbg['prior'][bone].reshape(-1, 1, 2)], True, COLORS[bone], 1, cv2.LINE_AA)
@@ -66,7 +66,7 @@ def save_steps(out_dir: Path, image_id: str, gray: np.ndarray, masks: dict, dbg:
             cv2.drawMarker(loc, (int(c[0]), int(c[1])), COLORS[bone], cv2.MARKER_CROSS, 16, 2)
         t, s = dbg['global']
         cv2.putText(loc, f'scale={s:.2f}', (10, 640), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-        loc_title = '6 NCC template vote: centres + model shape'
+        loc_title = '6 NCC template vote: centres + reference shape'
     else:
         loc = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
         for bone in BONES:
@@ -107,15 +107,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(description='Task 1 carpal bone segmentation')
     ap.add_argument('--images', default=str(here / 'Public_20' / 'images'), help='folder of X-ray images')
     ap.add_argument('--out', default=str(here / 'Student_Output'), help='output root for .npy masks')
-    ap.add_argument('--method', choices=('model', 'classic'), default='model')
-    ap.add_argument('--model', default='', help='model .npz for --method model (default models/task1_shape_model.npz)')
+    ap.add_argument('--method', choices=('atlas', 'classic'), default='atlas')
+    ap.add_argument('--atlas', default='', help='reference atlas .npz (default atlas/carpal_atlas.npz)')
     ap.add_argument('--steps', default='', help='optional folder to save processing-stage images')
     args = ap.parse_args()
 
-    if args.method == 'model':
-        from shape_model import DEFAULT_MODEL, load_model, segment_wrist_model
-        model = load_model(args.model or DEFAULT_MODEL)
-        run = lambda g: segment_wrist_model(g, model, return_debug=True)  # noqa: E731
+    if args.method == 'atlas':
+        from carpal_atlas import DEFAULT_ATLAS, load_atlas, segment_wrist_atlas
+        atlas = load_atlas(args.atlas or DEFAULT_ATLAS)
+        run = lambda g: segment_wrist_atlas(g, atlas, return_debug=True)  # noqa: E731
     else:
         run = lambda g: segment_wrist(g, return_debug=True)  # noqa: E731
 

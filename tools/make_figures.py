@@ -1,7 +1,7 @@
 """Generate the figures used in PROJECT_GUIDE.md (report / demo material).
 
 GT is read here ONLY for visual comparison and statistics; the segmentation
-itself (shape_model / segmentation) never sees the GT of the image it segments.
+itself (carpal_atlas / segmentation) never sees the GT of the image it segments.
 
 Usage (after `python run_task1.py`):
     python tools/make_figures.py
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from core import dice_score, get_xray  # noqa: E402
 from segmentation import BONES  # noqa: E402
-from shape_model import load_model, segment_wrist_model  # noqa: E402
+from carpal_atlas import load_atlas, segment_wrist_atlas  # noqa: E402
 
 for f in ('WenQuanYi Zen Hei', 'Noto Sans CJK TC', 'Microsoft JhengHei', 'PingFang TC'):
     plt.rcParams['font.sans-serif'] = [f] + plt.rcParams['font.sans-serif']
@@ -80,7 +80,7 @@ def fig_gt_and_profile(i=0):
 
 def fig_pipeline(i=0):
     g = get_xray(DATA / 'images' / f'{i}.png')
-    masks, dbg = segment_wrist_model(g, load_model(), return_debug=True)
+    masks, dbg = segment_wrist_atlas(g, load_atlas(), return_debug=True)
     sm = np.clip(dbg['smooth'], 0, 255).astype(np.uint8)
     gx = cv2.Sobel(dbg['smooth'], cv2.CV_32F, 1, 0); gy = cv2.Sobel(dbg['smooth'], cv2.CV_32F, 0, 1)
     grad = np.hypot(gx, gy); grad = np.clip(grad / np.percentile(grad, 99), 0, 1)
@@ -103,7 +103,7 @@ def fig_pipeline(i=0):
         (grad[crop], 'magma', '③ Gaussian σ=2 後的 Sobel 梯度'),
         (canny[crop], 'gray', '④ Canny 邊緣 (20/50)，供觀察'),
         (np.clip(vote, 0, None), 'viridis', f'⑤ 多尺度 NCC 投票圖（最佳尺度 {dbg["global"][1]:.2f}）'),
-        (loc[crop], None, '⑥ 定位結果：中心 + 平均形狀先驗'),
+        (loc[crop], None, '⑥ 定位結果：中心 + 參考形狀'),
         (E, 'magma', '⑦'),
         (ov[crop], None, '⑧ 最終分割'),
         (gtv[crop], None, '⑨ 綠 GT / 紅 預測'),
@@ -115,7 +115,7 @@ def fig_pipeline(i=0):
     ax[2, 0].plot(rad, np.arange(len(rad)), 'c.', ms=4)
     ax[2, 0].set_title('⑦ Capitate 極座標徑向邊緣 + DP 路徑 (青色)', fontsize=12)
     d = {b: dice_score(masks[b].astype(bool), gt(b, i)) for b in BONES}
-    fig.suptitle(f'{i}.png 處理流程（統計形狀模型法）  |  Dice  C={d["Capitate"]:.3f}  S={d["Scaphoid"]:.3f}  L={d["Lunate"]:.3f}', fontsize=15)
+    fig.suptitle(f'{i}.png 處理流程（Atlas 模板比對 + DP 主動輪廓）  |  Dice  C={d["Capitate"]:.3f}  S={d["Scaphoid"]:.3f}  L={d["Lunate"]:.3f}', fontsize=15)
     fig.tight_layout(); fig.savefig(OUT / 'fig2_pipeline_img0.png', dpi=100); plt.close(fig)
 
 
@@ -123,8 +123,8 @@ def fig_compare():
     def load(folder):
         return np.array([[dice_score(np.load(ROOT / folder / b / f'{i}.npy').astype(bool), gt(b, i))
                           for b in BONES] for i in range(20)])
-    sets = [('Classic（純影像）', 'Student_Output_Classic'), ('Model（LOO 驗證）', 'Student_Output_LOO'),
-            ('Model（全 20 張訓練）', 'Student_Output')]
+    sets = [('Classic（橢圓先驗）', 'Student_Output_Classic'), ('Atlas（LOO 驗證）', 'Student_Output_LOO'),
+            ('Atlas（最終版）', 'Student_Output')]
     vals = [(n, load(f)) for n, f in sets if (ROOT / f).is_dir()]
     fig, ax = plt.subplots(1, 2, figsize=(15, 4.8), gridspec_kw={'width_ratios': [1, 2]})
     w = 0.27
