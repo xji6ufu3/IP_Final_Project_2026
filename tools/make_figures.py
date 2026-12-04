@@ -1,7 +1,7 @@
 """Generate the figures used in PROJECT_GUIDE.md (report / demo material).
 
 GT is read here ONLY for visual comparison and statistics; the segmentation
-itself (segmentation.segment_wrist) never sees it.
+itself (carpal_atlas / segmentation) never sees the GT of the image it segments.
 
 Usage (after `python run_task1.py`):
     python tools/make_figures.py
@@ -20,7 +20,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from core import dice_score, get_xray  # noqa: E402
-from segmentation import BONES, Params, segment_wrist  # noqa: E402
+from segmentation import BONES  # noqa: E402
+from carpal_atlas import load_atlas, segment_wrist_atlas  # noqa: E402
 
 for f in ('WenQuanYi Zen Hei', 'Noto Sans CJK TC', 'Microsoft JhengHei', 'PingFang TC'):
     plt.rcParams['font.sans-serif'] = [f] + plt.rcParams['font.sans-serif']
@@ -79,15 +80,19 @@ def fig_gt_and_profile(i=0):
 
 def fig_pipeline(i=0):
     g = get_xray(DATA / 'images' / f'{i}.png')
-    p = Params()
-    masks, dbg = segment_wrist(g, p, return_debug=True)
+    masks, dbg = segment_wrist_atlas(g, load_atlas(), return_debug=True)
     sm = np.clip(dbg['smooth'], 0, 255).astype(np.uint8)
     gx = cv2.Sobel(dbg['smooth'], cv2.CV_32F, 1, 0); gy = cv2.Sobel(dbg['smooth'], cv2.CV_32F, 0, 1)
     grad = np.hypot(gx, gy); grad = np.clip(grad / np.percentile(grad, 99), 0, 1)
     canny = cv2.Canny(sm, 20, 50)
-    P, E, _ = dbg['polar']['Capitate']
-    c = dbg['centres']['Capitate']; pts = dbg['contours']['Capitate'].astype(float)
-    rad = np.hypot(pts[:, 0] - c[0], pts[:, 1] - c[1])
+    _, E, rad = dbg['polar']['Capitate']
+    vote = dbg['vote']
+    loc = cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+    for b in BONES:
+        cv2.polylines(loc, [dbg['prior'][b].reshape(-1, 1, 2)], True, COL_BGR[b], 2, cv2.LINE_AA)
+        c = dbg['centres'][b]
+        cv2.drawMarker(loc, (int(c[0]), int(c[1])), COL_BGR[b], cv2.MARKER_CROSS, 18, 2)
+    loc = cv2.cvtColor(loc, cv2.COLOR_BGR2RGB)
     ov = draw(g, [masks[b] for b in BONES], [COL_BGR[b] for b in BONES])
     gtv = draw(g, [gt(b, i) for b in BONES] + [masks[b] for b in BONES],
                [(0, 200, 0)] * 3 + [(0, 0, 255)] * 3, 1)
@@ -95,12 +100,12 @@ def fig_pipeline(i=0):
     panels = [
         (g[crop], 'gray', '① 原始影像'),
         (dbg['enhanced'][crop], 'gray', '② CLAHE (clip=2, 8×8)'),
-        (sm[crop], 'gray', '③ Gaussian 低通 (σ=2)'),
-        (grad[crop], 'magma', '④ Sobel 梯度強度 |∇f|'),
-        (canny[crop], 'gray', '⑤ Canny 邊緣 (20/50)，供觀察'),
-        (P, 'gray', '⑥ Capitate 極座標展開 P(θ,r)'),
+        (grad[crop], 'magma', '③ Gaussian σ=2 後的 Sobel 梯度'),
+        (canny[crop], 'gray', '④ Canny 邊緣 (20/50)，供觀察'),
+        (np.clip(vote, 0, None), 'viridis', f'⑤ 多尺度 NCC 投票圖（最佳尺度 {dbg["global"][1]:.2f}）'),
+        (loc[crop], None, '⑥ 定位結果：中心 + 參考形狀'),
         (E, 'magma', '⑦'),
-        (ov[crop], None, '⑧ 最終分割（凸包後）'),
+        (ov[crop], None, '⑧ 最終分割'),
         (gtv[crop], None, '⑨ 綠 GT / 紅 預測'),
     ]
     fig, ax = plt.subplots(3, 3, figsize=(14, 14))
@@ -108,10 +113,32 @@ def fig_pipeline(i=0):
         a.imshow(img, cmap=cmap, aspect='auto' if img.shape[0] != img.shape[1] else 'equal')
         a.set_title(t, fontsize=12); a.axis('off')
     ax[2, 0].plot(rad, np.arange(len(rad)), 'c.', ms=4)
-    ax[2, 0].set_title('⑦ 徑向邊緣 + DP 最佳閉合路徑 (青色)', fontsize=12)
+    ax[2, 0].set_title('⑦ Capitate 極座標徑向邊緣 + DP 路徑 (青色)', fontsize=12)
     d = {b: dice_score(masks[b].astype(bool), gt(b, i)) for b in BONES}
-    fig.suptitle(f'{i}.png 處理流程  |  Dice  C={d["Capitate"]:.3f}  S={d["Scaphoid"]:.3f}  L={d["Lunate"]:.3f}', fontsize=15)
+    fig.suptitle(f'{i}.png 處理流程（Atlas 模板比對 + DP 主動輪廓）  |  Dice  C={d["Capitate"]:.3f}  S={d["Scaphoid"]:.3f}  L={d["Lunate"]:.3f}', fontsize=15)
     fig.tight_layout(); fig.savefig(OUT / 'fig2_pipeline_img0.png', dpi=100); plt.close(fig)
+
+
+def fig_compare():
+    def load(folder):
+        return np.array([[dice_score(np.load(ROOT / folder / b / f'{i}.npy').astype(bool), gt(b, i))
+                          for b in BONES] for i in range(20)])
+    sets = [('Classic（橢圓先驗）', 'Student_Output_Classic'), ('Atlas（LOO 驗證）', 'Student_Output_LOO'),
+            ('Atlas（最終版）', 'Student_Output')]
+    vals = [(n, load(f)) for n, f in sets if (ROOT / f).is_dir()]
+    fig, ax = plt.subplots(1, 2, figsize=(15, 4.8), gridspec_kw={'width_ratios': [1, 2]})
+    w = 0.27
+    for k, (n, D) in enumerate(vals):
+        m = list(D.mean(0)) + [D.mean()]
+        ax[0].bar(np.arange(4) + (k - 1) * w, m, w, label=n)
+        for x, v in zip(np.arange(4) + (k - 1) * w, m):
+            ax[0].text(x, v + 0.003, f'{v:.3f}', ha='center', fontsize=8)
+        ax[1].plot(range(20), D.mean(1), 'o-', label=n)
+    ax[0].set_xticks(range(4)); ax[0].set_xticklabels(list(BONES) + ['Mean']); ax[0].set_ylim(0.8, 1.0)
+    ax[0].set_title('各骨平均 Dice'); ax[0].legend(fontsize=8, loc='lower right')
+    ax[1].set_xticks(range(20)); ax[1].set_xlabel('image id'); ax[1].set_ylabel('三骨平均 Dice'); ax[1].set_ylim(0.6, 1.0)
+    ax[1].grid(alpha=0.3); ax[1].legend(fontsize=9); ax[1].set_title('各影像三骨平均 Dice')
+    fig.tight_layout(); fig.savefig(OUT / 'fig5_method_compare.png', dpi=100); plt.close(fig)
 
 
 def fig_montage():
@@ -152,4 +179,5 @@ if __name__ == '__main__':
     fig_pipeline(0)
     fig_montage()
     D = fig_dice()
+    fig_compare()
     print('mean dice per bone', D.mean(0).round(4), 'overall', D.mean().round(4))
