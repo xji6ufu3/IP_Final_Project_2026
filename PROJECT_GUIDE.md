@@ -1,5 +1,11 @@
 # 手腕 X-ray 三塊腕骨分割（Task 1）— 專案說明、背景知識與完整解法
 
+> **v2 更新（最終版）**：新增 **方法 B「Atlas」**（`carpal_atlas.py`，`run_task1.py` 的預設方法）：
+> 多尺度 NCC 模板比對 ＋ 部件投票（Pictorial Structures）定位 ＋ 本文件 §6 的 DP 主動輪廓與參考形狀先驗。
+> Public_20 平均 Dice 由 **0.8815 → 0.9340**（leave-one-out 0.9288），15 號由 0.69 → 0.91、16 號由 0.76 → 0.89。
+> 完整方法、參數與結果請見正式報告 **[docs/Task1_Report.md](docs/Task1_Report.md)**（PDF：`docs/Task1_Report.pdf`）。
+> 本文件 §4–§6 詳述的是方法 A（`--method classic`），它仍是方法 B 的邊界求解核心；§0、§2、§3 已更新為最終版。
+
 > 本文件依 `作業說明.pdf` 與課程簡報（`期末專案 - 手腕 X-ray 骨骼分割與關節間隙寬度量測.pptx`）撰寫。
 > 內容包含：專案架構、各檔案用途、使用方法、題目背景知識、影像特徵分析（以 `Public_20/0.png` 與其 GT 驗證）、
 > 依傳統影像處理教科書方法設計的完整演算法、參數、評估結果、GUI 截圖與失敗分析。
@@ -11,17 +17,14 @@
 | 項目 | 內容 |
 |---|---|
 | 任務 | 對每張 650×650 手腕 X-ray，分別輸出 **Capitate / Scaphoid / Lunate** 三張 Binary Mask（可互相重疊） |
-| 方法 | CLAHE → Gaussian 平滑 → 極座標展開 → 徑向一階微分邊緣 → **動態規劃（DP）求最佳閉合輪廓（離散主動輪廓 / snake）＋橢圓形狀先驗** → 三骨群組比對式定位 → 凸包 |
-| 是否使用 GT 推論 | **否**。`segmentation.py` 只讀影像；GT 只在 `evaluate.py` 與 `tools/make_figures.py` 用來算 Dice、畫比較圖 |
-| Public_20 結果 | **Capitate 0.8647、Scaphoid 0.8950、Lunate 0.8848，整體平均 Dice 0.8815** |
-| 泛化檢查 | 把「骨頭中心先驗」改成 leave-one-out（排除受測影像後重算）→ 平均 Dice **0.881**（幾乎不變，沒有過擬合到特定影像） |
-| 執行時間 | 每張約 1.5 秒（CPU，numpy + OpenCV），20 張約 30 秒 |
-| GUI | 已在老師提供的 `main.py` 實際載入 `Student_Output`，三骨輪廓與 Dice 正常顯示（見 §7.3 截圖） |
-
-> 坦白說明：「完美」（Dice = 1）以傳統方法不可能達到，GT 本身也是人工描邊。本專案在 20 張公開影像上做到平均 0.88，
-> 其中 17 張平均 Dice ≥ 0.86；表現最差的是對比度與擺位明顯不同的 `15.png`（0.69）與整體上移的 `16.png`（0.76），失敗原因於 §8 說明。
-
----
+| 最終方法（B，Atlas） | CLAHE → Gaussian → **多尺度 NCC 模板比對＋部件投票** 定位 → 極座標徑向邊緣 → **DP 最佳閉合輪廓（離散 snake）＋參考形狀先驗** → 與參考形狀融合 |
+| 對照方法（A，Classic） | 同樣的 DP 輪廓，但用橢圓先驗與三骨群組邊緣搜尋定位（§6） |
+| 是否使用 GT 推論 | **否**。推論只讀影像與固定的 `atlas/carpal_atlas.npz`；GT 只在 `evaluate.py`、`tools/make_figures.py` 用於算 Dice、畫比較圖 |
+| Public_20 結果（B） | **Capitate 0.9339、Scaphoid 0.9231、Lunate 0.9450，平均 0.9340**；所有影像三骨平均 ≥ 0.88 |
+| 泛化檢查（B） | leave-one-out（每張影像的 atlas 只用其餘 19 張製作）平均 **0.9288** |
+| 方法 A | 平均 0.8815（leave-one-out 0.881） |
+| 執行時間 | B 約 0.7 秒/張、A 約 1.5 秒/張（CPU） |
+| GUI | 老師的 `main.py` 實際載入 `Student_Output`，三骨輪廓與 Dice 正常顯示（docs/figures/gui_*.png） |
 
 ## 1. 作業要求重點（取自 作業說明.pdf / 簡報）
 
@@ -41,26 +44,26 @@
 
 ```text
 IP_Final_Project_2026/
-├── 作業說明.pdf                 # 老師的作業說明（Task 1）
-├── 期末專案 - ...pptx           # 課程簡報（規範、繳交方式）
-├── README.md                    # 老師提供的 README（與 PDF 內容相同）
+├── 作業說明.pdf / 期末專案 - ...pptx / README.md   # 老師提供的說明
 ├── requirements.txt             # numpy / Pillow / opencv-python
-├── core.py                      # 老師提供：讀圖、讀 mask、Dice、GUI 疊圖、CSV 匯出、路徑檢查
-├── main.py                      # 老師提供：Tkinter GUI（只讀結果，不執行演算法）
-├── Public_20/
-│   ├── images/0.png ~ 19.png    # 20 張右手腕 PA X-ray，650×650
-│   └── GT/{Capitate,Scaphoid,Lunate}/0.npy ~ 19.npy   # bool (650,650)
+├── core.py / main.py            # 老師提供：I/O、Dice、GUI
+├── Public_20/images, Public_20/GT
 │
-├── segmentation.py              # ★ 本專案演算法（只吃影像，不讀 GT）
-├── run_task1.py                 # ★ 執行入口：批次分割 → Student_Output/*.npy（可選輸出中間結果）
-├── evaluate.py                  # ★ 用 core.py 的同一套 Dice 計算並輸出 CSV
-├── tools/make_figures.py        # ★ 產生本文件的分析圖（GT 只用於畫圖/統計）
-├── task1_dice_scores.csv        # ★ Public_20 評估結果（與 GUI「匯出 Dice CSV」格式相同）
-├── docs/figures/                # ★ 本文件使用的圖與 GUI 截圖
-├── PROJECT_GUIDE.md             # ★ 本文件
+├── segmentation.py              # 方法 A（classic）＋ 共用的前處理、極座標邊緣、DP 主動輪廓
+├── carpal_atlas.py              # 方法 B（atlas，預設）：NCC 模板比對、部件投票、參考形狀融合
+├── atlas/carpal_atlas.npz       # 方法 B 的固定參考資料：4 張灰階模板、3 組位移、3 條參考形狀 r(θ)（不含 mask）
+├── run_task1.py                 # 執行入口：--method atlas|classic，--steps 輸出處理過程圖
+├── evaluate.py                  # Dice 評估（core.py 同一套公式）＋ CSV
+├── tools/make_figures.py        # 報告圖（GT 只用於畫圖）
 │
-├── Student_Output/              # （執行後產生，已列入 .gitignore）GUI 讀取的預測結果
-└── Process_Steps/               # （執行 --steps 後產生）每張影像的中間處理圖
+├── Student_Output/              # 方法 B 結果（GUI 讀這個）
+├── Student_Output_Classic/      # 方法 A 結果
+├── Student_Output_LOO/          # 方法 B 的 leave-one-out 結果（驗證用）
+├── Process_Steps/               # 每張影像的處理過程圖 <id>_steps.png 與最終疊圖 <id>_final.png
+├── task1_dice_scores*.csv       # 三種結果的 Dice（與 GUI 匯出格式相同）
+├── docs/Task1_Report.md / .pdf  # ★ 正式中文報告
+├── docs/figures/                # 報告圖與 GUI 截圖
+└── PROJECT_GUIDE.md             # 本文件
 ```
 
 ### 2.1 老師提供的檔案
@@ -74,8 +77,9 @@ IP_Final_Project_2026/
 
 | 檔案 | 主要函式 / 用途 |
 |---|---|
+| `carpal_atlas.py` | `AtlasParams`、`load_atlas()`、`locate()`（多尺度 NCC＋部件投票）、**`segment_wrist_atlas(gray, atlas)`（方法 B 推論入口）** |
 | `segmentation.py` | `Params`（所有參數集中管理）、`preprocess()`、`PolarEdge`（極座標展開與徑向邊緣）、`prior_radius()`（橢圓先驗）、`contour_cost()`（能量）、`dp_closed_contour()`（批次 DP 最佳閉合路徑）、`global_search()`（三骨群組定位）、`segment_bone()`（單骨中心精修）、**`segment_wrist(gray)`（唯一推論入口）** |
-| `run_task1.py` | 讀資料夾所有影像 → `segment_wrist` → 存成 `uint8` 0/1 `.npy`；`--steps` 另存 原圖 / CLAHE / Gaussian / Sobel / Canny / 極座標 DP / 最終疊圖 |
+| `run_task1.py` | 讀資料夾所有影像 → 方法 B（預設）或 A → 存成 `uint8` 0/1 `.npy`；`--steps` 另存每張的處理過程合成圖（原圖、CLAHE、Gaussian、Sobel、Canny、定位、極座標 DP、最終分割） |
 | `evaluate.py` | 逐張逐骨 Dice、平均、最小/最大值，並呼叫 `core.export_dice_csv` 輸出 CSV |
 | `tools/make_figures.py` | 產生 `docs/figures/fig1~fig4`（需要 matplotlib，僅用於報告） |
 
@@ -100,7 +104,7 @@ python -m pip install -r requirements.txt
 python run_task1.py
 ```
 
-預設讀 `Public_20/images`，輸出到 `Student_Output/`。Demo 當天換成助教的測試資料夾：
+預設讀 `Public_20/images`，以方法 B 輸出到 `Student_Output/`。要用方法 A：`python run_task1.py --method classic --out Student_Output_Classic`。Demo 當天換成助教的測試資料夾：
 
 ```bash
 python run_task1.py --images <Demo資料夾>/images --out Student_Output_Demo --steps Process_Steps_Demo
@@ -311,7 +315,7 @@ r_p(θ) = a·b / sqrt( (b·cos(θ−φ))² + (a·sin(θ−φ))² )             �
 
 ---
 
-## 7. 結果
+## 7. 結果（方法 A；最終版方法 B 的結果見 docs/Task1_Report.md §3）
 
 ### 7.1 Public_20 Dice（`python evaluate.py` 輸出）
 
@@ -340,7 +344,9 @@ r_p(θ) = a·b / sqrt( (b·cos(θ−φ))² + (a·sin(θ−φ))² )             �
 | **平均** | **0.8647** | **0.8950** | **0.8848** | **0.8815** |
 | 最小 / 最大 | 0.7436 / 0.9357 | 0.5756 / 0.9705 | 0.7051 / 0.9674 | |
 
-![Dice 長條圖](docs/figures/fig4_dice_bar.png)
+![Dice 長條圖（圖已更新為最終版方法 B）](docs/figures/fig4_dice_bar.png)
+
+![方法比較：A vs B（含 LOO）](docs/figures/fig5_method_compare.png)
 
 ### 7.2 泛化能力檢查（leave-one-out）
 
@@ -350,13 +356,15 @@ Capitate 0.8644、Scaphoid 0.8955、Lunate 0.8832，**平均 0.881**，與正式
 
 ### 7.3 全部影像視覺化與 GUI 截圖
 
-![全部結果](docs/figures/fig3_results_montage.png)
+![全部結果（圖已更新為最終版方法 B）](docs/figures/fig3_results_montage.png)
 
 老師提供的 GUI（`python main.py --xrays Public_20/images --gt Public_20/GT --pred Student_Output`）實際截圖（綠＝GT、紅＝預測）：
 
-![GUI 4.png](docs/figures/gui_4.png)
+以下截圖為最終版（方法 B）的 `Student_Output`：
+
 ![GUI 0.png](docs/figures/gui_0.png)
-![GUI 15.png（最差案例）](docs/figures/gui_15.png)
+![GUI 15.png](docs/figures/gui_15.png)
+![GUI 16.png](docs/figures/gui_16.png)
 
 GUI 的「檢查路徑」也顯示 `Student_Output` 三個資料夾各 20 個 `.npy`、`First mask check: OK`；GUI「匯出 Dice CSV」的格式與本 repo 的 `task1_dice_scores.csv` 相同。
 
